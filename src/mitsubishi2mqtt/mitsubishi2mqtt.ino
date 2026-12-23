@@ -47,6 +47,7 @@ ESP8266WebServer server(80);  // ESP8266 web
 #include "html_pages.h"   // code html for pages
 #include "html_metrics.h" // prometheus metrics
 #include "functions_labels.h" // names for installer function codes
+#include "defrost.h"      // defrost tracking from info packets
 // Languages
 #define QUOTEME(x) QUOTEME_1(x)
 #define QUOTEME_1(x) #x
@@ -91,6 +92,8 @@ unsigned long lastRemoteTemp;
 
 //Local state
 StaticJsonDocument<JSON_OBJECT_SIZE(12)> rootInfo;
+DefrostTracker defrost;
+bool defrostDirty = false; // a tracked value changed and has not been published yet
 bool remoteSensorResetDone = false; // internal-sensor mode sends one disable packet per boot
 
 //Web OTA
@@ -182,6 +185,7 @@ void setup() {
       ha_custom_packet         = mqtt_topic + "/" + mqtt_fn + "/custom/send";
       ha_availability_topic    = mqtt_topic + "/" + mqtt_fn + "/availability";
       ha_system_set_topic      = mqtt_topic + "/" + mqtt_fn + "/system/set";
+      ha_defrost_topic         = mqtt_topic + "/" + mqtt_fn + "/defrost";
 
       if (others_haa) {
         ha_config_topic       = others_haa_topic + "/climate/" + mqtt_fn + "/config";
@@ -1345,6 +1349,12 @@ void handleMetrics(){
   metrics.replace("_MODE_", hpmode);
   metrics.replace("_OPER_", (String)currentStatus.operating);
   metrics.replace("_COMPFREQ_", (String)currentStatus.compressorFrequency);
+  metrics.replace("_DEFROSTING_", defrost.defrosting() ? "1" : "0");
+  metrics.replace("_FANSTAGE_", String(defrost.fanStage));
+  metrics.replace("_OUTDOOR_", defrost.outdoorValid ? String(defrost.outdoorCelsius, 1) : String(F("NaN")));
+  metrics.replace("_DEFCOUNT_", String(defrost.count));
+  metrics.replace("_DEFTOTAL_", String(defrost.totalSeconds));
+  metrics.replace("_DEFLAST_", defrost.count > 0 ? String(defrost.lastSeconds) : String(F("NaN")));
   server.send(200, F("text/plain"), metrics);
 
 }
@@ -1720,7 +1730,36 @@ void hpCheckRemoteTemp(){
 }
 
 
+// Publish defrost state, retained so Home Assistant has it after a restart.
+// Counters start again from zero when the board reboots.
+void publishDefrost() {
+  StaticJsonDocument<JSON_OBJECT_SIZE(8)> doc;
+  doc["runState"]   = defrost.runState();
+  doc["defrosting"] = defrost.defrosting();
+  doc["fanStage"]   = defrost.fanStage;
+  if (defrost.outdoorValid) doc["outdoorTemperature"] = defrost.outdoorCelsius; // always Celsius
+  else                      doc["outdoorTemperature"] = nullptr;
+  doc["defrostCount"] = defrost.count;
+  if (defrost.count > 0) doc["lastDefrostMinutes"] = round(defrost.lastSeconds / 6.0) / 10.0;
+  else                   doc["lastDefrostMinutes"] = nullptr;
+  if (defrost.gapValid)  doc["minutesBetweenDefrosts"] = round(defrost.gapSeconds / 6.0) / 10.0;
+  else                   doc["minutesBetweenDefrosts"] = nullptr;
+  doc["totalDefrostMinutes"] = round(defrost.totalSeconds / 6.0) / 10.0;
+
+  String mqttOutput;
+  serializeJson(doc, mqttOutput);
+  // Streamed, because it does not fit PubSubClient's default 256 byte buffer
+  mqtt_client.beginPublish(ha_defrost_topic.c_str(), mqttOutput.length(), true);
+  mqtt_client.print(mqttOutput);
+  if (mqtt_client.endPublish()) defrostDirty = false;
+}
+
 void hpPacketDebug(byte* packet, unsigned int length, const char* packetDirection) {
+  // Runs for every packet, whether or not packet debugging is on
+  if (strcmp(packetDirection, "packetRecv") == 0 && defrost.handlePacket(packet, length, millis())) {
+    defrostDirty = true; // published from loop()
+  }
+
   if (_debugModePckts) {
     String message;
     for (unsigned int idx = 0; idx < length; idx++) {
@@ -2013,6 +2052,49 @@ void haConfig() {
   mqtt_client.endPublish();
 }
 
+// Publish one Home Assistant discovery entity that reads from the defrost topic.
+// Pass nullptr for any of the last three that do not apply.
+void haDefrostEntity(const __FlashStringHelper* component, const __FlashStringHelper* key,
+                     const __FlashStringHelper* name, const __FlashStringHelper* valueTemplate,
+                     const __FlashStringHelper* deviceClass, const __FlashStringHelper* unit,
+                     const __FlashStringHelper* stateClass) {
+  DynamicJsonDocument doc(1536);
+  doc["name"]         = name;
+  doc["unique_id"]    = getId() + "_" + key;
+  doc["stat_t"]       = ha_defrost_topic;
+  doc["val_tpl"]      = valueTemplate;
+  doc["avty_t"]       = ha_availability_topic;
+  doc["pl_not_avail"] = mqtt_payload_unavailable;
+  doc["pl_avail"]     = mqtt_payload_available;
+  if (deviceClass) doc["dev_cla"]      = deviceClass;
+  if (unit)        doc["unit_of_meas"] = unit;
+  if (stateClass)  doc["stat_cla"]     = stateClass;
+  else             doc["json_attr_t"]  = ha_defrost_topic; // the binary sensor carries the full detail
+  JsonObject device = doc.createNestedObject("device"); // same ids as the climate entity, so HA groups them
+  device["ids"]  = mqtt_fn;
+  device["name"] = mqtt_fn;
+
+  String topic = others_haa_topic + "/" + component + "/" + mqtt_fn + "/" + key + "/config";
+  String mqttOutput;
+  serializeJson(doc, mqttOutput);
+  mqtt_client.beginPublish(topic.c_str(), mqttOutput.length(), true);
+  mqtt_client.print(mqttOutput);
+  mqtt_client.endPublish();
+}
+
+void haDefrostConfig() {
+  haDefrostEntity(F("binary_sensor"), F("defrosting"), F("Defrosting"),
+                  F("{{ 'ON' if value_json.defrosting else 'OFF' }}"), nullptr, nullptr, nullptr);
+  haDefrostEntity(F("sensor"), F("outdoor_temperature"), F("Outdoor temperature"),
+                  F("{{ value_json.outdoorTemperature }}"), F("temperature"), F("\xC2\xB0" "C"), F("measurement"));
+  haDefrostEntity(F("sensor"), F("defrost_count"), F("Defrost count"),
+                  F("{{ value_json.defrostCount }}"), nullptr, nullptr, F("total_increasing"));
+  haDefrostEntity(F("sensor"), F("last_defrost_length"), F("Last defrost length"),
+                  F("{{ value_json.lastDefrostMinutes }}"), F("duration"), F("min"), F("measurement"));
+  haDefrostEntity(F("sensor"), F("time_between_defrosts"), F("Time between defrosts"),
+                  F("{{ value_json.minutesBetweenDefrosts }}"), F("duration"), F("min"), F("measurement"));
+}
+
 void mqttConnect() {
   // Loop until we're reconnected
   int attempts = 0;
@@ -2049,7 +2131,9 @@ void mqttConnect() {
       mqtt_client.publish(ha_availability_topic.c_str(), mqtt_payload_available, true); //publish status as available
       if (others_haa) {
         haConfig();
+        haDefrostConfig();
       }
+      defrostDirty = true; // refresh the retained state after every connect
     }
   }
 }
@@ -2261,6 +2345,7 @@ void loop() {
 		//MQTT connected send status
 		else {
 		  hpStatusChanged(hp.getStatus());
+		  if (defrostDirty && defrost.runStateSeen) publishDefrost();
 		  mqtt_client.loop();
 		}
 	}
