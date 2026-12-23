@@ -45,4 +45,22 @@ mitsubishi_operating{hostname="_UNIT_NAME_"} _OPER_
 # HELP mitsubishi_compressor_frequency Heat pump compressor frequency
 # TYPE mitsubishi_compressor_frequency gauge
 mitsubishi_compressor_frequency{hostname="_UNIT_NAME_"} _COMPFREQ_
+# HELP mitsubishi_defrosting Heat pump is defrosting its outdoor coil
+# TYPE mitsubishi_defrosting gauge
+mitsubishi_defrosting{hostname="_UNIT_NAME_"} _DEFROSTING_
+# HELP mitsubishi_fan_stage Actual indoor fan stage, 0 when stopped
+# TYPE mitsubishi_fan_stage gauge
+mitsubishi_fan_stage{hostname="_UNIT_NAME_"} _FANSTAGE_
+# HELP mitsubishi_temperature_outdoor_celsius Outdoor air temperature at the outdoor unit
+# TYPE mitsubishi_temperature_outdoor_celsius gauge
+mitsubishi_temperature_outdoor_celsius{hostname="_UNIT_NAME_"} _OUTDOOR_
+# HELP mitsubishi_defrosts_total Defrosts completed since boot
+# TYPE mitsubishi_defrosts_total counter
+mitsubishi_defrosts_total{hostname="_UNIT_NAME_"} _DEFCOUNT_
+# HELP mitsubishi_defrost_seconds_total Time spent in completed defrosts since boot
+# TYPE mitsubishi_defrost_seconds_total counter
+mitsubishi_defrost_seconds_total{hostname="_UNIT_NAME_"} _DEFTOTAL_
+# HELP mitsubishi_defrost_last_seconds Length of the last completed defrost
+# TYPE mitsubishi_defrost_last_seconds gauge
+mitsubishi_defrost_last_seconds{hostname="_UNIT_NAME_"} _DEFLAST_
 )====";

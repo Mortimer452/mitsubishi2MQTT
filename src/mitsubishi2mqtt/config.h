@@ -16,7 +16,7 @@
 
 /*#define MY_LANGUAGE fr-FR // define your language*/
 
-const PROGMEM char* m2mqtt_version = "2024.8.1";
+const PROGMEM char* m2mqtt_version = "2026.12.1";
 
 //Define global variables for files
 #ifdef ESP32
@@ -81,6 +81,7 @@ String ha_config_topic;
 String ha_discovery_topic;
 String ha_custom_packet;
 String ha_availability_topic;
+String ha_defrost_topic;
 String hvac_name;
 
 //login

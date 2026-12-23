@@ -49,6 +49,21 @@ Setup -> Unit has a "Room temperature sensor" setting:
 
 The state topic includes remoteTempActive (true/false) and the Status page shows which sensor is in use and, when remote, how long since the last value arrived.
 
+# Defrost tracking
+In heat mode the outdoor unit periodically stops heating to melt frost off its coil. The firmware reads this from the unit and publishes it, retained, to topic/defrost whenever a value changes:
+
+- runState: normal, defrost, preheat (warming the indoor coil with the fan held off, usually right after a defrost), or standby
+- defrosting: true or false
+- fanStage: actual indoor fan stage, 0 when stopped, which can differ from the fan setting
+- outdoorTemperature: outdoor air temperature at the outdoor unit, always in Celsius. null if the unit does not report it, which varies by model.
+- defrostCount and totalDefrostMinutes: defrosts completed since the board last booted
+- lastDefrostMinutes: length of the last defrost
+- minutesBetweenDefrosts: from the end of one defrost to the start of the next, including any time the unit was idle or off. null until two defrosts have been seen, or if they were more than a day apart.
+
+A defrost already running when the board boots is not counted, because its length is unknown. Times are accurate to about 12 seconds, which is how often the unit is polled.
+
+With Home Assistant autodiscovery on, each unit gets Defrosting, Outdoor temperature, Defrost count, Last defrost length and Time between defrosts entities. The same data is on /metrics. Indoor units that share an outdoor unit each report its defrosts, so do not add their counts together.
+
 ***
 For nodered fans MQTT topic use cases
 - topic/power/set OFF
@@ -61,6 +76,7 @@ For nodered fans MQTT topic use cases
 - topic/wideVane/set << < | > >>
 - topic/settings
 - topic/state (JSON; includes remoteTempActive true/false showing whether the unit is currently using a remote temperature)
+- topic/defrost (JSON, retained; see Defrost tracking above)
 - topic/debug/packets/<direction>/<type> (one subtopic per packet direction and type byte, subscribe to topic/debug/packets/# to see everything)
 - topic/debug/packets/set on off
 - topic/debug/logs
